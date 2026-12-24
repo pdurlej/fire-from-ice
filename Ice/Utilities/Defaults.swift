@@ -172,6 +172,9 @@ extension Defaults {
         case experimentalFeaturesEnabled = "ContextsAndAgentsEnabled"
         case suppressCompetingManagerWarning = "SuppressCompetingManagerWarning"
 
+        // MARK: macOS 27 Hiding
+        case assessmentModeSections = "AssessmentModeSections"
+
         // MARK: AI Quotas Settings
         case enableAIQuotas = "EnableAIQuotas"
         case aiQuotaRefreshIntervalSeconds = "AIQuotaRefreshIntervalSeconds"

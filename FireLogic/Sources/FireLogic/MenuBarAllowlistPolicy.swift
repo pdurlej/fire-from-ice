@@ -1,0 +1,1 @@
+../../../Ice/MenuBar/Hiding/MenuBarAllowlistPolicy.swift

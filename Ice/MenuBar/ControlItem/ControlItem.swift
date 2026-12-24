@@ -390,7 +390,9 @@ final class ControlItem {
                     }
                 }
             case .hideSection:
-                updateStatusItemVisibility(true)
+                // Expanding the divider hides nothing on macOS 27 and can push
+                // Fire's own icon out. The divider only marks a position there.
+                updateStatusItemVisibility(!AssessmentModeHidingController.isSupported)
                 button.appearsDisabled = true
                 button.isHighlighted = false
             }
