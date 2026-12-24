@@ -582,7 +582,7 @@ extension HIDEventManager {
     /// the bounds of any of Ice's own control items.
     ///
     /// Unlike ``isMouseInsideMenuBarItem(appState:screen:)``, this reads the
-    /// frames Ice already tracks for its own items instead of querying the
+    /// current frames of Ice's own status item windows instead of querying the
     /// window server, so it stays correct while those items are being
     /// repositioned.
     func isMouseInsideControlItem(appState: AppState) -> Bool {
@@ -590,10 +590,13 @@ extension HIDEventManager {
             return false
         }
         return appState.menuBarManager.sections.contains { section in
-            guard let frame = section.controlItem.frame else {
-                return false
-            }
-            return frame.contains(mouseLocation)
+            let controlItem = section.controlItem
+            return ControlItemHitPolicy.isHit(
+                location: mouseLocation,
+                frame: controlItem.window?.frame,
+                isAddedToMenuBar: controlItem.isAddedToMenuBar,
+                isExpanded: controlItem.isSectionDivider && controlItem.state == .hideSection
+            )
         }
     }
 
