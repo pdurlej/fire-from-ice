@@ -55,8 +55,14 @@ final class MenuBarSection {
     private var rehideMonitor: EventMonitor?
 
     /// A Boolean value that indicates whether the Ice Bar should be used.
+    ///
+    /// The Ice Bar can't list items on macOS 27 yet, so sections open in the
+    /// menu bar there.
     private var useIceBar: Bool {
-        appState?.settings.general.useIceBar ?? false
+        guard !AssessmentModeHidingController.isSupported else {
+            return false
+        }
+        return appState?.settings.general.useIceBar ?? false
     }
 
     /// A weak reference to the menu bar manager.

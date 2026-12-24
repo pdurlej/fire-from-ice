@@ -532,6 +532,10 @@ extension HIDEventManager {
         guard let mouseLocation = MouseHelpers.locationCoreGraphics else {
             return false
         }
+        if AssessmentModeHidingController.isSupported {
+            // Items have no windows of their own on macOS 27.
+            return isMouseInsideControlItem(appState: appState) || MenuBarItemObserver.isItem(at: mouseLocation)
+        }
         let windowIDs = Bridging.getMenuBarWindowList(option: [.onScreen, .activeSpace, .itemsOnly])
         return windowIDs.contains { windowID in
             guard let bounds = Bridging.getWindowBounds(for: windowID) else {

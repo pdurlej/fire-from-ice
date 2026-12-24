@@ -14,7 +14,12 @@ struct MenuBarLayoutSettingsPane: View {
     }
 
     var body: some View {
-        if !ScreenCapture.cachedCheckPermissions() {
+        if AssessmentModeHidingController.isSupported {
+            MenuBarAppSectionsSettingsPane(
+                controller: appState.assessmentModeHidingController,
+                advancedSettings: appState.settings.advanced
+            )
+        } else if !ScreenCapture.cachedCheckPermissions() {
             missingScreenRecordingPermissions
         } else if appState.menuBarManager.isMenuBarHiddenBySystemUserDefaults {
             cannotArrange

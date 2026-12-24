@@ -28,6 +28,9 @@ final class AppState: ObservableObject {
     /// Manager for the state of the menu bar.
     let menuBarManager = MenuBarManager()
 
+    /// Hides sections on macOS 27, where moving the dividers no longer works.
+    let assessmentModeHidingController = AssessmentModeHidingController()
+
     /// Manager for the menu bar's appearance.
     let appearanceManager = MenuBarAppearanceManager()
 
@@ -87,6 +90,9 @@ final class AppState: ObservableObject {
 
         settings.performSetup(with: self)
         menuBarManager.performSetup(with: self)
+        if AssessmentModeHidingController.isSupported {
+            assessmentModeHidingController.performSetup(with: self)
+        }
 
         if #available(macOS 26.0, *) {
             await MenuBarItemService.Connection.shared.start()
