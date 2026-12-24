@@ -20,7 +20,7 @@ enum MenuBarAllowlistPolicy {
         case alwaysHidden
 
         /// Sections further right in the menu bar are more visible.
-        fileprivate var visibility: Int {
+        var visibility: Int {
             switch self {
             case .visible: 2
             case .hidden: 1
@@ -33,6 +33,23 @@ enum MenuBarAllowlistPolicy {
     struct ObservedItem: Equatable {
         let bundleID: String
         let midX: Double
+    }
+
+    /// Where Fire's dividers are.
+    struct Dividers: Equatable {
+        let hidden: Double
+        /// `nil` if the always-hidden section is turned off.
+        let alwaysHidden: Double?
+
+        func section(at midX: Double) -> Section {
+            if midX > hidden {
+                return .visible
+            }
+            if let alwaysHidden, midX < alwaysHidden {
+                return .alwaysHidden
+            }
+            return .hidden
+        }
     }
 
     /// Every `MBSystemItemIdentifier`: battery, Bluetooth, clock, displays,
@@ -60,45 +77,77 @@ enum MenuBarAllowlistPolicy {
             || bundleID.hasPrefix("com.apple.")
     }
 
-    /// Updates the remembered sections with what is in the menu bar now.
+    /// Whether the user can choose a section for the app. macOS hides an app
+    /// outside `/Applications` whenever it hides anything.
+    static func canChooseSection(bundleID: String, bundlePath: String, ownBundleID: String) -> Bool {
+        bundlePath.hasPrefix("/Applications/") && !isAlwaysAllowed(bundleID, ownBundleID: ownBundleID)
+    }
+
+    /// The app that contains the given bundle, or the bundle itself. Icons
+    /// often belong to a helper inside the app the user knows.
+    static func applicationPath(containing bundlePath: String) -> String {
+        let components = bundlePath.split(separator: "/")
+        guard let index = components.firstIndex(where: { $0.hasSuffix(".app") }) else {
+            return bundlePath
+        }
+        return "/" + components[...index].joined(separator: "/")
+    }
+
+    /// Adds a section for every app that doesn't have one yet, based on where
+    /// its items are.
     ///
-    /// A known app changes section only after the user dragged an item. While
-    /// some items are hidden, macOS keeps saving positions for the others, so
-    /// items near a divider can come back on its other side. Following that
-    /// would slowly empty the hidden section.
-    ///
-    /// Apps that weren't observed keep their section, because an app that is
-    /// hidden, not running or pushed out by a full menu bar has no position.
-    /// Without the hidden divider there is nothing to compare with, so nothing
-    /// changes.
-    static func updatedSections(
-        previous: [String: Section],
+    /// Known apps keep theirs. While some items are hidden, macOS keeps saving
+    /// positions for the others, so items near a divider can come back on its
+    /// other side. Following that would slowly empty the hidden section, and
+    /// would undo what the user chose in the settings.
+    static func sectionsAddingNewApps(
+        to sections: [String: Section],
         observed: [ObservedItem],
-        hiddenDividerX: Double?,
-        alwaysHiddenDividerX: Double?,
-        afterUserDrag: Bool,
+        dividers: Dividers,
         ownBundleID: String
     ) -> [String: Section] {
-        guard let hiddenDividerX else {
-            return previous
-        }
-        var current = [String: Section]()
-        for item in observed where !isAlwaysAllowed(item.bundleID, ownBundleID: ownBundleID) {
-            let section: Section = if item.midX > hiddenDividerX {
-                .visible
-            } else if let alwaysHiddenDividerX, item.midX < alwaysHiddenDividerX {
-                .alwaysHidden
-            } else {
-                .hidden
+        let new = observedSections(observed, dividers: dividers, ownBundleID: ownBundleID)
+        return sections.merging(new) { known, _ in known }
+    }
+
+    /// Moves the apps that a dragged divider passed over.
+    static func sectionsAfterDividerDrag(
+        _ sections: [String: Section],
+        observed: [ObservedItem],
+        from oldDividers: Dividers,
+        to newDividers: Dividers,
+        ownBundleID: String
+    ) -> [String: Section] {
+        let old = observedSections(observed, dividers: oldDividers, ownBundleID: ownBundleID)
+        let new = observedSections(observed, dividers: newDividers, ownBundleID: ownBundleID)
+        return sections.merging(new.filter { old[$0.key] != $0.value }) { _, moved in moved }
+    }
+
+    /// The section for an app after the user dragged one of its items, or `nil`
+    /// if the item didn't cross a divider. Reordering items within a section
+    /// must not undo what the user chose in the settings.
+    static func sectionAfterDrag(from start: Section, itemPositions: [Double], dividers: Dividers) -> Section? {
+        let end = itemPositions.map(dividers.section(at:)).max { $0.visibility < $1.visibility }
+        return end == start ? nil : end
+    }
+
+    /// The section each app is in, judging only by position. An app with items
+    /// in several sections counts as in the most visible one, so Fire never
+    /// hides an item the user left in the open.
+    private static func observedSections(
+        _ observed: [ObservedItem],
+        dividers: Dividers,
+        ownBundleID: String
+    ) -> [String: Section] {
+        observed
+            .filter { !isAlwaysAllowed($0.bundleID, ownBundleID: ownBundleID) }
+            .reduce(into: [:]) { result, item in
+                let section = dividers.section(at: item.midX)
+                if let existing = result[item.bundleID], existing.visibility >= section.visibility {
+                    return
+                }
+                result[item.bundleID] = section
             }
-            // An app with items in several sections goes to the most visible
-            // one, so Fire never hides an item the user left in the open.
-            if let existing = current[item.bundleID], existing.visibility >= section.visibility {
-                continue
-            }
-            current[item.bundleID] = section
-        }
-        return previous.merging(current) { old, new in afterUserDrag ? new : old }
     }
 
     /// The apps to conceal for the given section states.

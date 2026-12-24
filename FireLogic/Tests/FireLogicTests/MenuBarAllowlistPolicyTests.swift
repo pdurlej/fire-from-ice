@@ -11,19 +11,21 @@ final class MenuBarAllowlistPolicyTests: XCTestCase {
 
     private let own = "com.jordanbaird.Ice"
 
+    private let dividers = Policy.Dividers(hidden: 500, alwaysHidden: 200)
+
+    private func items(_ observed: [(String, Double)]) -> [Policy.ObservedItem] {
+        observed.map { Policy.ObservedItem(bundleID: $0.0, midX: $0.1) }
+    }
+
     private func sections(
-        previous: [String: Policy.Section] = [:],
+        known: [String: Policy.Section] = [:],
         _ observed: [(String, Double)],
-        hidden: Double? = 500,
-        alwaysHidden: Double? = 200,
-        afterUserDrag: Bool = false
+        dividers: Policy.Dividers? = nil
     ) -> [String: Policy.Section] {
-        Policy.updatedSections(
-            previous: previous,
-            observed: observed.map { Policy.ObservedItem(bundleID: $0.0, midX: $0.1) },
-            hiddenDividerX: hidden,
-            alwaysHiddenDividerX: alwaysHidden,
-            afterUserDrag: afterUserDrag,
+        Policy.sectionsAddingNewApps(
+            to: known,
+            observed: items(observed),
+            dividers: dividers ?? self.dividers,
             ownBundleID: own
         )
     }
@@ -47,7 +49,10 @@ final class MenuBarAllowlistPolicyTests: XCTestCase {
     }
 
     func testWithoutAlwaysHiddenDividerEverythingLeftIsHidden() {
-        XCTAssertEqual(sections([("a", 100), ("b", 300)], alwaysHidden: nil), ["a": .hidden, "b": .hidden])
+        XCTAssertEqual(
+            sections([("a", 100), ("b", 300)], dividers: .init(hidden: 500, alwaysHidden: nil)),
+            ["a": .hidden, "b": .hidden]
+        )
     }
 
     func testAppWithItemsInSeveralSectionsUsesTheMostVisibleOne() {
@@ -55,26 +60,49 @@ final class MenuBarAllowlistPolicyTests: XCTestCase {
         XCTAssertEqual(sections([("a", 300), ("a", 100)]), ["a": .hidden])
     }
 
-    func testUserDragMovesAnAppAndLeavesUnobservedOnesAlone() {
+    func testOnlyNewAppsGetASectionFromTheirPosition() {
         XCTAssertEqual(
-            sections(previous: ["gone": .hidden, "moved": .hidden], [("moved", 700)], afterUserDrag: true),
-            ["gone": .hidden, "moved": .visible]
+            sections(known: ["drifted": .hidden, "gone": .hidden], [("drifted", 700), ("new", 300)]),
+            ["drifted": .hidden, "gone": .hidden, "new": .hidden]
         )
-    }
-
-    func testWithoutAUserDragOnlyNewAppsGetASection() {
-        XCTAssertEqual(
-            sections(previous: ["drifted": .hidden], [("drifted", 700), ("new", 300)]),
-            ["drifted": .hidden, "new": .hidden]
-        )
-    }
-
-    func testMissingHiddenDividerChangesNothing() {
-        XCTAssertEqual(sections(previous: ["a": .hidden], [("a", 700)], hidden: nil, afterUserDrag: true), ["a": .hidden])
     }
 
     func testFailedEnumerationChangesNothing() {
-        XCTAssertEqual(sections(previous: ["a": .hidden], [], afterUserDrag: true), ["a": .hidden])
+        XCTAssertEqual(sections(known: ["a": .hidden], []), ["a": .hidden])
+    }
+
+    // MARK: Dragging
+
+    func testReorderingWithinASectionKeepsTheChosenSection() {
+        XCTAssertNil(Policy.sectionAfterDrag(from: .visible, itemPositions: [900], dividers: dividers))
+        XCTAssertNil(Policy.sectionAfterDrag(from: .hidden, itemPositions: [250], dividers: dividers))
+    }
+
+    func testDraggingAcrossADividerChangesTheSection() {
+        XCTAssertEqual(Policy.sectionAfterDrag(from: .visible, itemPositions: [300], dividers: dividers), .hidden)
+        XCTAssertEqual(Policy.sectionAfterDrag(from: .hidden, itemPositions: [700], dividers: dividers), .visible)
+        XCTAssertEqual(Policy.sectionAfterDrag(from: .hidden, itemPositions: [100], dividers: dividers), .alwaysHidden)
+    }
+
+    func testDraggedAppStaysVisibleWhileAnotherOfItsItemsIs() {
+        XCTAssertNil(Policy.sectionAfterDrag(from: .visible, itemPositions: [300, 700], dividers: dividers))
+    }
+
+    func testDragOutOfSightChangesNothing() {
+        XCTAssertNil(Policy.sectionAfterDrag(from: .visible, itemPositions: [], dividers: dividers))
+    }
+
+    func testDraggingADividerMovesOnlyTheAppsItPassed() {
+        XCTAssertEqual(
+            Policy.sectionsAfterDividerDrag(
+                ["passed": .hidden, "chosen": .hidden, "left": .visible],
+                observed: items([("passed", 450), ("chosen", 900), ("left", 250), (own, 450)]),
+                from: dividers,
+                to: .init(hidden: 400, alwaysHidden: 200),
+                ownBundleID: own
+            ),
+            ["passed": .visible, "chosen": .hidden, "left": .visible]
+        )
     }
 
     // MARK: Concealing
@@ -126,6 +154,26 @@ final class MenuBarAllowlistPolicyTests: XCTestCase {
         XCTAssertFalse(Policy.canKeepOwnIcon(bundlePath: "/Users/me/Applications/Ice.app"))
         XCTAssertFalse(Policy.canKeepOwnIcon(bundlePath: "/ApplicationsOld/Ice.app"))
         XCTAssertFalse(Policy.canKeepOwnIcon(bundlePath: "/private/var/folders/x/AppTranslocation/y/d/Ice.app"))
+    }
+
+    func testOnlyThirdPartyAppsInApplicationsCanBeAssigned() {
+        func canChoose(_ bundleID: String, _ path: String) -> Bool {
+            Policy.canChooseSection(bundleID: bundleID, bundlePath: path, ownBundleID: own)
+        }
+        XCTAssertTrue(canChoose("com.example.app", "/Applications/Example.app"))
+        XCTAssertTrue(canChoose("com.example.helper", "/Applications/Example.app/Contents/Helper.app"))
+        XCTAssertFalse(canChoose("com.example.app", "/Users/me/Applications/Example.app"))
+        XCTAssertFalse(canChoose("com.apple.Preview", "/Applications/Preview.app"))
+        XCTAssertFalse(canChoose(own, "/Applications/Ice.app"))
+    }
+
+    func testHelpersBelongToTheAppThatContainsThem() {
+        XCTAssertEqual(
+            Policy.applicationPath(containing: "/Applications/Example.app/Contents/Library/LoginItems/Helper.app"),
+            "/Applications/Example.app"
+        )
+        XCTAssertEqual(Policy.applicationPath(containing: "/Applications/Tools/Example.app"), "/Applications/Tools/Example.app")
+        XCTAssertEqual(Policy.applicationPath(containing: "/usr/local/bin/example"), "/usr/local/bin/example")
     }
 
     // MARK: Activation

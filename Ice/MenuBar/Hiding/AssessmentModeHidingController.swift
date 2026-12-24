@@ -15,7 +15,7 @@ import OSLog
 /// and, while a section is hidden, holds a system restriction that leaves
 /// those apps out of the menu bar.
 @MainActor
-final class AssessmentModeHidingController {
+final class AssessmentModeHidingController: ObservableObject {
     /// Whether this backend is in use. Decided once: macOS 27 or later, with
     /// the private framework present and Fire installed where its own icon
     /// survives. Otherwise Fire behaves as before.
@@ -49,10 +49,18 @@ final class AssessmentModeHidingController {
     private weak var appState: AppState?
     private var cancellables = Set<AnyCancellable>()
 
-    private var sections = [String: MenuBarAllowlistPolicy.Section]()
+    /// The section of every app Fire has seen in the menu bar, by bundle
+    /// identifier.
+    @Published private(set) var sections = [String: MenuBarAllowlistPolicy.Section]()
 
-    /// Whether the user dragged an item since the last observation.
-    private var hasUserDragged = false
+    /// What the user is dragging in the menu bar.
+    private enum Drag {
+        case app(bundleID: String, pid: pid_t, start: MenuBarAllowlistPolicy.Section)
+        case divider(start: MenuBarAllowlistPolicy.Dividers)
+    }
+
+    private var drag: Drag?
+    private var dragTask: Task<Void, Never>?
 
     /// Every app seen since launch. Never shrinks, so apps that come and go
     /// don't change the allowlist and make the menu bar flash.
@@ -99,11 +107,12 @@ final class AssessmentModeHidingController {
         appState.$isDraggingMenuBarItem
             .removeDuplicates()
             .dropFirst()
-            .filter { !$0 }
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.hasUserDragged = true
-                self?.scheduleObservation()
+            .sink { [weak self] isDragging in
+                if isDragging {
+                    self?.dragStarted()
+                } else {
+                    self?.dragEnded()
+                }
             }
             .store(in: &c)
 
@@ -141,7 +150,8 @@ final class AssessmentModeHidingController {
         scheduleObservation()
     }
 
-    private func scheduleObservation(followUp: Int = 0) {
+    /// Looks for new apps in the menu bar.
+    func scheduleObservation(followUp: Int = 0) {
         observationTask?.cancel()
         observationTask = Task { [weak self] in
             try? await Task.sleep(for: Self.settleDelay)
@@ -159,30 +169,27 @@ final class AssessmentModeHidingController {
         }
         let concealedBefore = concealed
         let items = await MenuBarItemObserver.observe(excluding: ProcessInfo.processInfo.processIdentifier)
-        guard !Task.isCancelled, concealed == concealedBefore, pending == nil else {
+        guard !Task.isCancelled, concealed == concealedBefore, pending == nil, let dividers else {
             return
         }
 
-        let updated = MenuBarAllowlistPolicy.updatedSections(
-            previous: sections,
+        logger.debug("Observed \(items.count) items, hidden divider at \(dividers.hidden)")
+        setSections(MenuBarAllowlistPolicy.sectionsAddingNewApps(
+            to: sections,
             // A concealed app has no real position.
             observed: items.filter { !concealed.contains($0.bundleID) },
-            hiddenDividerX: dividerX(for: .hidden),
-            alwaysHiddenDividerX: dividerX(for: .alwaysHidden),
-            afterUserDrag: hasUserDragged,
+            dividers: dividers,
             ownBundleID: ownBundleID
-        )
-        hasUserDragged = false
-        logger.debug("Observed \(items.count) items, hidden divider at \(self.dividerX(for: .hidden) ?? -1)")
-        guard updated != sections else {
-            return
-        }
-        sections = updated
-        Defaults.set(updated.mapValues(\.rawValue), forKey: .assessmentModeSections)
-        update()
+        ))
         if concealed != concealedBefore, followUp < Self.maxFollowUpObservations {
             scheduleObservation(followUp: followUp + 1)
         }
+    }
+
+    /// `nil` if the hidden divider isn't in the menu bar. Then there is nothing
+    /// to compare positions with.
+    private var dividers: MenuBarAllowlistPolicy.Dividers? {
+        dividerX(for: .hidden).map { .init(hidden: $0, alwaysHidden: dividerX(for: .alwaysHidden)) }
     }
 
     private func dividerX(for name: MenuBarSection.Name) -> Double? {
@@ -194,6 +201,98 @@ final class AssessmentModeHidingController {
             return nil
         }
         return frame.midX
+    }
+
+    // MARK: Choosing Sections
+
+    /// Moves apps to a section, as chosen by the user.
+    func setSection(_ section: MenuBarAllowlistPolicy.Section, for bundleIDs: Set<String>) {
+        setSections(sections.merging(bundleIDs.map { ($0, section) }) { _, new in new })
+        // Hiding an app can reveal others that didn't fit before.
+        scheduleObservation()
+    }
+
+    private func setSections(_ newSections: [String: MenuBarAllowlistPolicy.Section]) {
+        guard newSections != sections else {
+            return
+        }
+        sections = newSections
+        Defaults.set(newSections.mapValues(\.rawValue), forKey: .assessmentModeSections)
+        update()
+    }
+
+    private func dragStarted() {
+        dragTask?.cancel()
+        drag = nil
+        guard
+            let appState,
+            let dividers,
+            let appKitLocation = MouseHelpers.locationAppKit,
+            let location = MouseHelpers.locationCoreGraphics
+        else {
+            return
+        }
+        let isOnDivider = appState.menuBarManager.sections.contains { section in
+            section.controlItem.isSectionDivider
+                && section.controlItem.window?.frame.contains(appKitLocation) ?? false
+        }
+        if isOnDivider {
+            drag = .divider(start: dividers)
+        } else if
+            !appState.hidEventManager.isMouseInsideControlItem(appState: appState),
+            let pid = MenuBarItemObserver.ownerPID(at: location),
+            let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+            !MenuBarAllowlistPolicy.isAlwaysAllowed(bundleID, ownBundleID: ownBundleID)
+        {
+            drag = .app(bundleID: bundleID, pid: pid, start: dividers.section(at: location.x))
+        }
+    }
+
+    private func dragEnded() {
+        guard let drag else {
+            return
+        }
+        self.drag = nil
+        dragTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.settleDelay)
+            guard !Task.isCancelled else {
+                return
+            }
+            await self?.finish(drag)
+        }
+    }
+
+    private func finish(_ drag: Drag) async {
+        switch drag {
+        case .app(let bundleID, let pid, let start):
+            let positions = await MenuBarItemObserver.positions(pid: pid)
+            guard
+                !Task.isCancelled,
+                let dividers,
+                let section = MenuBarAllowlistPolicy.sectionAfterDrag(
+                    from: start,
+                    itemPositions: positions,
+                    dividers: dividers
+                )
+            else {
+                return
+            }
+            logger.debug("Dragged \(bundleID) to \(section.rawValue)")
+            setSection(section, for: [bundleID])
+        case .divider(let start):
+            let items = await MenuBarItemObserver.observe(excluding: ProcessInfo.processInfo.processIdentifier)
+            guard !Task.isCancelled, let dividers else {
+                return
+            }
+            logger.debug("Dragged the divider from \(start.hidden) to \(dividers.hidden)")
+            setSections(MenuBarAllowlistPolicy.sectionsAfterDividerDrag(
+                sections,
+                observed: items.filter { !concealed.contains($0.bundleID) },
+                from: start,
+                to: dividers,
+                ownBundleID: ownBundleID
+            ))
+        }
     }
 
     // MARK: Hiding

@@ -10,8 +10,9 @@ through the assessment-mode allowlist, without entitlements and without a
 Developer ID signature. Two conditions apply: Fire must run from
 `/Applications`, and hiding works per app, not per icon.
 
-Choosing which apps are hidden is still awkward on a full menu bar (see
-"Known limits"). Fix that before a release.
+Which apps are hidden is chosen in Settings, under Menu Bar Layout. The brief
+left that pane out of the spike. It was added afterwards, because on a full menu
+bar there was no other practical way to choose.
 
 ## 2. Probe
 
@@ -62,7 +63,8 @@ New facts, not in the brief:
   the remembered sections and hide everything at once.
 - **Icon order can change near a divider.** macOS keeps saving positions while
   some items are hidden. After the first test runs, a few neighbouring icons had
-  swapped places. Later show and hide cycles kept the order.
+  swapped places. Later show and hide cycles kept the order. A ⌘-drag of one
+  visible icon, and back, also changed the saved order of a few hidden ones.
 
 ## 4. Ported files
 
@@ -75,6 +77,7 @@ framework.
 | `Ice/MenuBar/Hiding/MenuBarItemObserver.swift` | Finds items through Accessibility |
 | `Ice/MenuBar/Hiding/MenuBarAllowlistPolicy.swift` | Pure decisions, tested in `FireLogic` |
 | `Ice/MenuBar/Hiding/AssessmentModeHidingController.swift` | Connects them to Fire's sections |
+| `Ice/Settings/SettingsPanes/MenuBarAppSectionsSettingsPane.swift` | The Layout pane on macOS 27: a list of apps with a section for each |
 
 There is no `MenuBarHidingBackend` protocol. The old behaviour is the width of
 the divider itself, so a check at four call sites was smaller than a protocol
@@ -87,23 +90,25 @@ How the safety requirements are met:
   `/Applications`, where its own icon would go too.
 - **No hot loop:** a failed configuration waits 5 seconds.
 - **No flapping:** an unchanged allowlist isn't activated again, the list of
-  known apps only grows, and a known app changes section only after a ⌘-drag.
+  known apps only grows, and a known app changes section only when the user picks
+  one in Settings or drags an icon or a divider across the other.
 - **Fail open:** if the framework, a class or a method is missing, Fire logs it
   and behaves as before.
 
 ## 5. Known limits
 
-- **Choosing sections on a full bar.** When items overflow, Fire's divider ends
-  up behind the system's `«` button, so icons can't be dragged across it. Until
-  the Layout pane works on 27, an app can be assigned by hand: quit Fire, run
-  `defaults write com.jordanbaird.Ice AssessmentModeSections -dict-add <bundle-id> hidden`,
-  and open Fire again.
+- **Dragging on a full bar.** When items overflow, Fire's divider ends up behind
+  the system's `«` button, so icons can't be dragged across it. Use the list in
+  Settings instead.
+- The list can't tell whether an app without a visible icon has one. Such apps
+  are under "Other running apps".
 - Apps outside `/Applications` disappear whenever any section is hidden.
 - Apple's own items can't be hidden.
 - Some apps don't report their item to Accessibility. They always stay visible.
-- Not tested: ⌘-drag between sections, the Always-Hidden section, several
-  displays, lock and unlock, sleep, relaunching a hidden app, long-term use, and
-  running next to another menu bar manager such as Bartender.
+- Not tested: ⌘-drag of an icon or a divider between sections, showing the
+  Always-Hidden section, several displays, lock and unlock, sleep, relaunching a
+  hidden app, long-term use, and running next to another menu bar manager such
+  as Bartender.
 
 ## 6. SDK
 
@@ -119,7 +124,6 @@ fix belongs to issue #40.
 
 | Task | Size |
 |---|---|
-| Layout pane on 27: a list of apps with a section picker for each. Needed before a release | Strong model |
 | Update CompactSlider, or replace it, for Xcode 27 | Smaller model |
 | Tell the user when Fire doesn't hide because it isn't in `/Applications` | Smaller model |
 | Ice Bar and search on 27 | Strong model |

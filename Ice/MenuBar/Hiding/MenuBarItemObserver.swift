@@ -39,17 +39,21 @@ enum MenuBarItemObserver {
                 }
                 let pid = app.processIdentifier
                 group.addTask {
-                    await withCheckedContinuation { continuation in
-                        queue.addOperation {
-                            let positions = itemPositions(pid: pid)
-                            continuation.resume(returning: positions.map {
-                                MenuBarAllowlistPolicy.ObservedItem(bundleID: bundleID, midX: $0)
-                            })
-                        }
+                    await positions(pid: pid).map {
+                        MenuBarAllowlistPolicy.ObservedItem(bundleID: bundleID, midX: $0)
                     }
                 }
             }
             return await group.reduce(into: []) { $0 += $1 }
+        }
+    }
+
+    /// Returns the horizontal centers of one app's items.
+    static func positions(pid: pid_t) async -> [Double] {
+        await withCheckedContinuation { continuation in
+            queue.addOperation {
+                continuation.resume(returning: itemPositions(pid: pid))
+            }
         }
     }
 
@@ -113,30 +117,52 @@ enum MenuBarItemObserver {
 
     // MARK: Hit Testing
 
+    private enum HitTestResult {
+        case item(AXUIElement)
+        case nothing
+        /// An app is there but didn't answer, or doesn't describe its item.
+        case unknown
+    }
+
     /// Whether another app's menu bar item is at the given point, in Core
+    /// Graphics coordinates. Also `true` if that can't be determined, so that
+    /// Fire leaves the click alone.
+    static func isItem(at point: CGPoint) -> Bool {
+        if case .nothing = hitTest(point) {
+            return false
+        }
+        return true
+    }
+
+    /// The process that owns the menu bar item at the given point, in Core
     /// Graphics coordinates.
-    ///
+    static func ownerPID(at point: CGPoint) -> pid_t? {
+        guard case .item(let element) = hitTest(point) else {
+            return nil
+        }
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success ? pid : nil
+    }
+
     /// Asks the system every time. Items move in response to the same events
     /// this answers questions about, so a cached frame would be stale.
     ///
     /// Don't call this for a point on Fire's own items: the answer would have
     /// to come from this process, which is waiting for it.
-    static func isItem(at point: CGPoint) -> Bool {
+    private static func hitTest(_ point: CGPoint) -> HitTestResult {
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, hitTestTimeout)
         var element: AXUIElement?
         switch AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &element) {
         case .success:
-            guard let element else {
-                return false
+            guard let element, copyAttribute(kAXSubroleAttribute, of: element) as? String == "AXMenuExtra" else {
+                return .nothing
             }
-            return copyAttribute(kAXSubroleAttribute, of: element) as? String == "AXMenuExtra"
+            return .item(element)
         case .noValue:
-            return false
+            return .nothing
         default:
-            // Some app is there but didn't answer, or doesn't describe its item
-            // at all. Leave its click alone.
-            return true
+            return .unknown
         }
     }
 }
